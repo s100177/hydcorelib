@@ -1,0 +1,95 @@
+﻿name: Build Mac & Windows
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "版本号，例如 v1.3.2"
+        required: true
+      gitlab_project_url:
+        description: "GitLab 项目地址"
+        required: true
+      gitlab_token:
+        description: "GitLab CI Job Token"
+        required: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-13
+            name: mac-x64
+          - os: macos-14
+            name: mac-arm64
+          - os: windows-latest
+            name: windows-x64
+
+    runs-on: ${{ matrix.os }}
+    name: Build ${{ matrix.name }}
+
+    steps:
+      - name: Checkout from GitLab
+        run: |
+          git clone --depth 1 \
+            --branch ${{ inputs.tag }} \
+            "http://gitlab-ci-token:${{ inputs.gitlab_token }}@58.87.80.234:9980/s100177/corelib.git" \
+            corelib
+        shell: bash
+
+      - name: Set up Python 3.11
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install deps (Windows)
+        if: matrix.os == 'windows-latest'
+        run: choco install ccache -y
+
+      - name: Install Python deps
+        working-directory: corelib
+        run: |
+          pip install nuitka
+          pip install -r requirements.txt
+
+      - name: Build with Nuitka (Mac)
+        if: matrix.os != 'windows-latest'
+        working-directory: corelib
+        run: |
+          cd ..
+          python -m nuitka --module corelib \
+            --include-package=corelib \
+            --jobs=4 \
+            --output-dir=corelib/dist
+          cd corelib
+          cp requirements.txt dist/
+          cd dist && zip -r ../corelib-${{ matrix.name }}-${{ inputs.tag }}.zip . && cd ..
+
+      - name: Build with Nuitka (Windows)
+        if: matrix.os == 'windows-latest'
+        working-directory: corelib
+        shell: pwsh
+        run: |
+          cd ..
+          python -m nuitka --module corelib `
+            --include-package=corelib `
+            --jobs=4 `
+            --output-dir=corelib/dist
+          cd corelib
+          Copy-Item requirements.txt dist/
+          Compress-Archive -Path dist/* `
+            -DestinationPath corelib-${{ matrix.name }}-${{ inputs.tag }}.zip
+
+      - name: Create GitHub Release & Upload
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ inputs.tag }}
+          name: "Release ${{ inputs.tag }}"
+          files: corelib/corelib-${{ matrix.name }}-${{ inputs.tag }}.zip
+          body: |
+            corelib ${{ inputs.tag }} Mac/Windows 编译产物
+            使用前请先执行 pip install -r requirements.txt
+
+            Linux 包请到 GitLab Release 下载：
+            http://58.87.80.234:9980/s100177/corelib/-/releases/${{ inputs.tag }}
